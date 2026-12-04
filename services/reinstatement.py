@@ -18,7 +18,7 @@ from services.notifications import notify_reinstatement_approved, notify_reinsta
     notify_reinstatement_attestation
 from ui.embeds.reinstatement import reinstatement_embed
 from utils.helpers import safe_publish_request, build_mentions, require_no_active_request, require_request
-from utils.atomic import atomic_status_transition, atomic_transition
+from utils.atomic import atomic_transition
 from utils.permissions import is_high_command
 
 logger = logging.getLogger(__name__)

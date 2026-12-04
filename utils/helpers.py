@@ -108,15 +108,23 @@ def build_request_mentions(
         user_id: int,
         user_division_id: int | None = None,
         min_privilege: int = 2,
-        fallback_id: int = DivisionId.UB,
+        fallback_ids: tuple[int, ...] | int = (DivisionId.UB, DivisionId.VK)
 ) -> str:
     """Автор + руководящие должности его подразделения (или резервного, если позиций нет)."""
     div = divisions.get_division(user_division_id)
-    if not div or not div.positions:
-        div = divisions.get_division(fallback_id)
+    if div and div.positions:
+        target_divisions = [div]
+    else:
+        ids = (fallback_ids,) if isinstance(fallback_ids, int) else fallback_ids
+        target_divisions = [divisions.get_division(did) for did in ids]
 
-    positions = div.positions if (div and div.positions) else []
-    role_ids = [pos.role_id for pos in positions if pos.privilege.value >= min_privilege and pos.role_id]
+    role_ids = []
+    for d in target_divisions:
+        if d and d.positions:
+            role_ids.extend(
+                pos.role_id for pos in d.positions
+                if pos.privilege.value >= min_privilege and pos.role_id
+            )
 
     return build_mentions(user_id, role_ids)
 

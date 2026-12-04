@@ -9,7 +9,7 @@ from services.authorization import AuthorizationService
 from services.dismissal import DismissalService
 from ui.embeds.dismissal import dismissal_embed
 from ui.modals.dismissal import DismissalModal
-from utils.helpers import safe_respond, build_mentions, safe_edit_message, safe_delete_message
+from utils.helpers import safe_respond, build_mentions, safe_edit_message, safe_delete_message, require_request
 from utils.permissions import is_officer, has_disciplinary_restrictions, is_higher_rank
 
 logger = logging.getLogger(__name__)

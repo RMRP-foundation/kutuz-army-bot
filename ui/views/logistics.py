@@ -41,7 +41,7 @@ class LogisticsApplyView(discord.ui.LayoutView):
 
             last_request = (
                 await LogisticsRequest.find(LogisticsRequest.user_id == interaction.user.id)
-                .sort("-id")
+                .sort("-_id")
                 .first_or_none()
             )
             default_faction = last_request.faction if last_request else ""

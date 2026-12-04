@@ -59,7 +59,7 @@ class RoleService:
 
         if role_type in (RoleType.ARMY, RoleType.KMB) and officer.division:
             div = divisions.get_division(officer.division)
-            if div and div.division_id == DivisionId.UB:
+            if div and div.division_id in (DivisionId.UB, DivisionId.VK):
                 return
 
         raise ServiceError(f"❌ У вас нет прав. Требуется звание {RANKS[required_rank]}+.")

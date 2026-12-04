@@ -11,7 +11,7 @@ from database.models import LogisticsRequest, LogisticsType, User
 from database.status import RequestStatus
 from ui.embeds.logistics import logistics_embed
 from utils.helpers import safe_publish_request, build_mentions
-from utils.atomic import atomic_status_transition
+from utils.atomic import atomic_status_transition, atomic_transition
 from utils.permissions import is_high_command
 from utils.user_data import set_name_if_changed
 
@@ -99,14 +99,13 @@ class LogisticsService:
             cls._validate_reviewer_permissions(interaction.user, user_db)
 
         status, prefix, emoji = STATUS_MAP[action]
-        updated_dict = await atomic_status_transition(
-            LogisticsRequest.get_pymongo_collection(), request_id, RequestStatus.PENDING, status,
-            extra_fields={"reviewer_name": interaction.user.display_name},
-        )
-        if not updated_dict:
-            raise ServiceError(f"❌ Запрос #{request_id} уже обработан.")
 
-        request = LogisticsRequest(**updated_dict)
+        request = await atomic_transition(
+            LogisticsRequest, request_id, RequestStatus.PENDING, status,
+            extra_fields={"reviewer_name": interaction.user.display_name},
+            error_message=f"❌ Запрос #{request_id} уже обработан.",
+        )
+
         message = "✅ Поставка успешно завершена." if action == "approve" else "✅ Запрос на поставку отклонён."
 
         from ui.views.indicators import indicator_view

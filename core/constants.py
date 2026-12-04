@@ -2,14 +2,14 @@ import re
 from enum import IntEnum, Enum
 
 
-class DivisionId(IntEnum): # TODO заполнить
-    UR = 0
-    UB = 1 # ?
-    ROIO = 2
-    VP = 3
-    SSO = 4
-    VK = 5 # ?
-    VBP = 6
+class DivisionId(IntEnum):
+    VBP = 0
+    UR = 1
+    UB = 2
+    ROIO = 3
+    VP = 4
+    SSO = 5
+    VK = 6
     GENERAL_STAFF = 7
     VA = 8
 

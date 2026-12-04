@@ -49,7 +49,7 @@ PROMOTION_RULES: dict[int, DivisionRule] = { # NOTE (promotion) изменить
         promote_rank=RankIndex.MAJOR,
         promote_positions=("Заместитель начальника по кадровой работе",),
     ),
-    DivisionId.MR: DivisionRule(
+    DivisionId.VK: DivisionRule(
         review_rank=RankIndex.CAPTAIN,
         promote_rank=RankIndex.MAJOR,
         review_positions=("Ком. ПГ", "Старший Инструктор", "Санитарный инструктор"),

@@ -14,7 +14,7 @@ from database.status import RequestStatus
 from services.notifications import notify_timeoff_approved, notify_timeoff_rejected
 from ui.embeds.timeoff import timeoff_embed
 from utils.helpers import build_request_mentions, safe_publish_request, require_request
-from utils.atomic import atomic_status_transition, atomic_transition
+from utils.atomic import atomic_transition
 from utils.permissions import is_senior_officer, is_higher_rank
 
 logger = logging.getLogger(__name__)

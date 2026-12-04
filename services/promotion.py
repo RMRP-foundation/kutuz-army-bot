@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from typing import Callable
 
 import discord
-from beanie.odm.operators.find.comparison import In
 
 from core import config, rules, constants
 from core.constants import DivisionId, RankIndex
@@ -261,10 +260,6 @@ class PromotionService:
             if vbp := divisions.get_division(DivisionId.VBP):
                 new_division = vbp.division_id
                 new_transferred_at = discord.utils.utcnow()
-
-        # NOTE: Army-specific rule, don't carry over to other projects.
-        if div.division_id == DivisionId.UB and request.target_rank == RankIndex.JUNIOR_LIEUTENANT:
-            new_position = "Сотрудник отдела по кадровой работе"
 
         await target_user_db.set({User.rank: request.target_rank,
                                   User.division: new_division,

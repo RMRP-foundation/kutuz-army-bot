@@ -4,4 +4,4 @@ python-dotenv~=1.2.1
 beanie~=2.0.1
 cachetools~=5.5.2
 dateparser~=1.4.0
-sentry-sdk
+sentry-sdk>=3.0,<4

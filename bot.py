@@ -15,8 +15,17 @@ from services.audit import audit_logger
 
 logger = logging.getLogger(__name__)
 
-sentry_sdk.init(dsn=SENTRY_DSN, traces_sample_rate=0, send_default_pii=False)
-
+sentry_sdk.init(
+    dsn=SENTRY_DSN,
+    traces_sample_rate=0,
+    data_collection={
+        "user_info": False,
+        "stack_frame_variables": {"mode": "denylist"},
+        "database_query_data": False,
+        "gen_ai": {"inputs": False, "outputs": False},
+        "http_bodies": [],
+    },
+)
 
 discord.ui.View.on_error = _custom_view_on_error
 discord.ui.LayoutView.on_error = _custom_view_on_error

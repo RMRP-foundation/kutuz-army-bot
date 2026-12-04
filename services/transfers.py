@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from typing import Callable
 
 import discord
-from beanie.odm.operators.find.comparison import NotIn
 
 from core import constants
 from core.constants import DivisionId
@@ -18,7 +17,7 @@ from services.notifications import notify_transfer_approved, notify_transfer_rej
 from ui.embeds.transfers import transfer_embed
 from utils.helpers import build_request_mentions, safe_publish_request, require_request, build_mentions, \
     require_no_active_request
-from utils.atomic import atomic_status_transition, atomic_transition
+from utils.atomic import atomic_transition
 from utils.permissions import is_high_command
 
 logger = logging.getLogger(__name__)
