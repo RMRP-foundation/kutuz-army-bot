@@ -94,7 +94,7 @@ class CallsignService:
         if officer.division is not None and (applicant is None or officer.division == applicant.division):
             div = divisions.get_division(officer.division)
             if div and div.positions:
-                if any(p.name == officer.position and p.privilege.value >= 2 for p in div.positions):
+                if any(officer.position and p.name.strip() == officer.position.strip() and p.privilege.value >= 2 for p in div.positions):
                     return
 
         raise ServiceError("❌ Рассматривать заявки может только руководство подразделения или высшее командование.")

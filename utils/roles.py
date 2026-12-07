@@ -82,7 +82,7 @@ def to_position(initial_roles: list[discord.Role], division_id: int | None, posi
         if division.positions:
             for pos in division.positions:
                 all_position_role_ids.add(pos.role_id)
-                if division.division_id == division_id and pos.name == position_name:
+                if division.division_id == division_id and position_name is not None and pos.name.strip() == position_name.strip():
                     target_role_ids.add(pos.role_id)
 
     return _apply_role_changes(initial_roles, all_position_role_ids, target_role_ids)

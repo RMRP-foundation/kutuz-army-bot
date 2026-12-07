@@ -297,7 +297,7 @@ class UserEdit(commands.Cog):
 
     def _build_position_block(self, user: discord.Member, user_info: User) -> tuple[
         discord.ui.Section, discord.ui.ActionRow | None]:
-        div_obj = divisions.get_division(user_info.division) if user_info.division else None
+        div_obj = divisions.get_division(user_info.division) if user_info.division is not None else None
 
         async def manual_position_callback(interaction: discord.Interaction):
             editor = await self._check_permissions(interaction, user_info)
@@ -345,6 +345,8 @@ class UserEdit(commands.Cog):
                         await safe_respond(modal_interaction, "❌ Недостаточно привилегий для данного назначения.")
                         return
 
+                    new_position_name = target_pos_obj.name
+
                 await safe_respond(modal_interaction, random_loading_message())
 
                 old_position = user_info.position
@@ -370,10 +372,14 @@ class UserEdit(commands.Cog):
             return section, None
 
         options = [
-            discord.SelectOption(default=(user_info.position == pos.name), label=pos.name, value=pos.name)
+            discord.SelectOption(
+                default=(user_info.position is not None and user_info.position.strip() == pos.name.strip()),
+                label=pos.name,
+                value=pos.name,
+            )
             for pos in div_obj.positions
         ]
-        if user_info.position and not any(opt.value == user_info.position for opt in options):
+        if user_info.position and not any(opt.value.strip() == user_info.position.strip() for opt in options):
             options.insert(0, discord.SelectOption(label=user_info.position, value=user_info.position, default=True))
 
         position_select = discord.ui.Select(placeholder="Выберите должность", options=options[:25])
@@ -385,8 +391,11 @@ class UserEdit(commands.Cog):
             if not editor:
                 return
 
-            new_position_name = position_select.values[0]
-            target_pos_obj = next((p for p in (div_obj.positions or []) if p.name == new_position_name), None)
+            new_position_name = position_select.values[0].strip()
+            target_pos_obj = next(
+                (p for p in (div_obj.positions or []) if p.name.strip() == new_position_name),
+                None,
+            )
             if not target_pos_obj:
                 await safe_respond(interaction, "❌ Не удалось определить привилегию должности.")
                 return
@@ -409,7 +418,7 @@ class UserEdit(commands.Cog):
                 return
 
             old_position = user_info.position
-            user_info.position = new_position_name
+            user_info.position = target_pos_obj.name
             await self._finalize_change(
                 interaction, user, user_info, reason=f"Смена должности {interaction.user.display_name}",
                 audit_action=AuditAction.POSITION_CHANGED if old_position != user_info.position else None,

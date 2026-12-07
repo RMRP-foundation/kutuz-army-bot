@@ -52,7 +52,7 @@ class TransferService:
         division = divisions.get_division(officer.division)
         if not division or not division.positions:
             raise ServiceError(error_message)
-        if not any(p.name == officer.position and p.privilege.value >= 2 for p in division.positions):
+        if not any(officer.position and p.name.strip() == officer.position.strip() and p.privilege.value >= 2 for p in division.positions):
             raise ServiceError(error_message)
 
     @staticmethod

@@ -32,8 +32,9 @@ class Division(Document):
     def get_position_by_name(self, name: str) -> Position | None:
         if not self.positions:
             return None
+        target = name.strip().lower()
         for pos in self.positions:
-            if pos.name.lower() == name.lower():
+            if pos.name.strip().lower() == target:
                 return pos
         return None
 
