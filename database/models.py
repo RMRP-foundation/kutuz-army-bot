@@ -237,7 +237,7 @@ class DismissalRequest(Document):
     user_id: int
     type: DismissalType
     full_name: str
-    static: int
+    static: int | None = None
 
     rank_index: int | None = None
     division_id: int | None = None

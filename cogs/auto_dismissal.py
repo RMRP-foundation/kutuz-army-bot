@@ -32,8 +32,11 @@ class AutoDismissal(commands.Cog):
             for discord_id in sorted(result.absent):
                 if submitted >= MAX_NEW_DISMISSALS_PER_CYCLE:
                     break
-                if await self._dismiss(discord_id):
-                    submitted += 1
+                try:
+                    if await self._dismiss(discord_id):
+                        submitted += 1
+                except Exception:
+                    logger.exception("Auto dismissal failed for %s", discord_id)
         except Exception:
             logger.exception("Auto dismissal check failed")
 
