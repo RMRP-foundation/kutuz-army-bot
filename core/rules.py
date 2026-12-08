@@ -2,7 +2,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from core.constants import DivisionId, RankIndex, Privilege, RoleType, RANKS
+from core.constants import DivisionId, RankIndex, RoleType, RANKS
 
 if TYPE_CHECKING:
     from database.models import User
@@ -71,9 +71,7 @@ PROMOTION_RULES: dict[int, DivisionRule] = { # NOTE (promotion) изменить
         promote_rank=RankIndex.MAJOR,
     ),
 }
-DIVISION_EXTERNAL_GRANT_CEILING: dict[DivisionId, Privilege] = {
-    DivisionId.GENERAL_STAFF: Privilege.COMMANDER,
-}
+
 ROLE_REQUIRED_RANK_INDICES = {
     RoleType.ARMY: RankIndex.JUNIOR_LIEUTENANT,
     RoleType.KMB: RankIndex.JUNIOR_LIEUTENANT,

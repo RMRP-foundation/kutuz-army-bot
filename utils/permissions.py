@@ -1,7 +1,7 @@
 import discord
 from discord.ext import commands
 
-from core import config, rules, constants
+from core import config, constants
 from core.constants import Privilege
 from database.models import User
 
@@ -71,23 +71,18 @@ def has_disciplinary_restrictions(member: discord.Member, check_investigation: b
     return check_investigation and is_under_investigation(member)
 
 def can_assign_position(
-    editor_discord_id: int,
-    editor_division_id: int,
+    editor: User,
     editor_privilege: Privilege | None,
     target_division_id: int,
     target_privilege: Privilege,
 ) -> bool:
-    if is_service_account(editor_discord_id):
+    if is_service_account(editor.discord_id) or is_high_command(editor):
         return True
 
     if editor_privilege is None:
         return False
 
-    if editor_division_id == target_division_id:
+    if editor.division == target_division_id:
         return editor_privilege.value > target_privilege.value
 
-    ceiling = rules.DIVISION_EXTERNAL_GRANT_CEILING.get(editor_division_id)
-    if ceiling is None:
-        return False
-
-    return target_privilege.value <= ceiling.value
+    return False

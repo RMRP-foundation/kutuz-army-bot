@@ -336,8 +336,7 @@ class UserEdit(commands.Cog):
                             editor_pos_obj = editor_div_obj.get_position_by_name(modal_editor.position)
 
                     if not can_assign_position(
-                            editor_discord_id=modal_editor.discord_id,
-                            editor_division_id=modal_editor.division,
+                            editor=modal_editor,
                             editor_privilege=editor_pos_obj.privilege if editor_pos_obj else None,
                             target_division_id=div_obj.division_id,
                             target_privilege=target_pos_obj.privilege,
@@ -407,8 +406,7 @@ class UserEdit(commands.Cog):
                     editor_pos_obj = editor_div_obj.get_position_by_name(editor.position)
 
             if not can_assign_position(
-                    editor_discord_id=editor.discord_id,
-                    editor_division_id=editor.division,
+                    editor=editor,
                     editor_privilege=editor_pos_obj.privilege if editor_pos_obj else None,
                     target_division_id=div_obj.division_id,
                     target_privilege=target_pos_obj.privilege,

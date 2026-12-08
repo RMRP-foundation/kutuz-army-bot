@@ -4,7 +4,7 @@ from enum import Enum
 
 from dotenv import load_dotenv
 
-from core.constants import RANKS, DivisionId, RoleType
+from core.constants import DivisionId, RoleType
 
 load_dotenv()
 
