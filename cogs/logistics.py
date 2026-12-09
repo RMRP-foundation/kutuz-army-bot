@@ -54,11 +54,10 @@ class Logistics(commands.Cog):
             return
 
         channel = self.bot.get_channel(config.CHANNELS["logistics"])
-        collection = LogisticsRequest.get_pymongo_collection()
 
         for req in pending:
             updated_dict = await atomic_status_transition(
-                collection,
+                LogisticsRequest,
                 req.id,
                 RequestStatus.PENDING,
                 RequestStatus.EXPIRED,

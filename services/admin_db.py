@@ -1,211 +1,146 @@
-"""Слой данных админ-панели для Beanie/MongoDB: универсальный CRUD и досье бойца."""
+"""Слой данных админ-панели: универсальный CRUD по моделям и досье бойца."""
 from __future__ import annotations
 
 import datetime as dt
 import json
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
 
-from pydantic import BaseModel
+from sqlalchemy import Boolean, DateTime, Integer, String, func, inspect as sa_inspect, select
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import JSONB
 
-from database.counters import Counter
-from database.models import (
-    BottomMessage,
-    DismissalRequest,
-    Division,
-    LeaveRequest,
-    LogisticsRequest,
-    MaterialsReport,
-    PromotionRequest,
-    ReinstatementRequest,
-    RoleRequest,
-    SSOPatrolRequest,
-    SupplyRequest,
-    TimeoffRequest,
-    TransferRequest,
-    User,
-)
-
-ALL_MODELS: list[type] = [
-    User,
-    Division,
-    ReinstatementRequest,
-    RoleRequest,
-    TimeoffRequest,
-    SupplyRequest,
-    DismissalRequest,
-    TransferRequest,
-    SSOPatrolRequest,
-    MaterialsReport,
-    LogisticsRequest,
-    LeaveRequest,
-    PromotionRequest,
-    BottomMessage,
-    Counter,
-]
+import database.models  # noqa: F401
+from database.base import Base, Doc, PydanticJSON
+from database.connection import Session
+from database.models import User
 
 _USER_FK = ("user_id", "user")
 _TRUE = {"true", "1", "yes", "да"}
 _FALSE = {"false", "0", "no", "нет"}
 
 
-def get_models() -> dict[str, type]:
-    """Возвращает словарь {collection_name: ModelClass}."""
-    result = {}
-    for m in ALL_MODELS:
-        name = getattr(m.Settings, "name", m.__name__.lower())
-        result[name] = m
-    return dict(sorted(result.items(), key=lambda kv: kv[0]))
+def get_models() -> dict[str, type[Doc]]:
+    items = ((m.class_.__tablename__, m.class_) for m in Base.registry.mappers)
+    return dict(sorted(items, key=lambda kv: kv[0]))
 
 
-def pk_name(model: type) -> str:
-    if model is User:
-        return "discord_id"
-    if model is Division:
-        return "division_id"
-    if model is BottomMessage:
-        return "channel_id"
-    if model is Counter:
-        return "name"
-    return "id"
+def columns(model: type[Doc]) -> list:
+    return list(sa_inspect(model).columns)
 
 
-def _mongo_field(model: type, field_name: str) -> str:
-    if field_name == "id" and model is not Division:
-        return "_id"
-    return field_name
+def pk_name(model: type[Doc]) -> str:
+    return sa_inspect(model).primary_key[0].key
 
 
-def _schema_field(model: type, field_name: str) -> str:
-    if field_name == "_id" and model is not Division:
-        return "id"
-    return field_name
+def _column(model: type[Doc], name: str):
+    for col in columns(model):
+        if col.key == name:
+            return col
+    raise ValueError(f"Нет колонки `{name}`. Доступные: {', '.join(c.key for c in columns(model))}")
 
 
-def _get_model_fields(model: type) -> dict:
-    if hasattr(model, "model_fields"):
-        return model.model_fields
-    if hasattr(model, "__fields__"):
-        return model.__fields__
-    return {}
-
-
-def fields(model: type) -> list[str]:
-    return list(_get_model_fields(model).keys())
-
-
-def parse_value(model: type, field_name: str, raw: str) -> Any:
+def parse_value(col, raw: str):
+    t = col.type
     s = raw.strip()
+
     if s.lower() in ("null", "none") or s == "":
-        return None
+        if col.nullable:
+            return None
+        if isinstance(t, String) and s == "":
+            return ""
+        raise ValueError(f"`{col.key}` NOT NULL, null недопустим")
 
-    field_info = _get_model_fields(model).get(_schema_field(model, field_name))
-    annotation = getattr(field_info, "annotation", getattr(field_info, "outer_type_", str))
-
-    # Списки и словари / Pydantic JSON
-    if s.startswith("{") or s.startswith("["):
+    if isinstance(t, PydanticJSON):
+        return t._adapter.validate_python(json.loads(s))
+    if isinstance(t, JSONB):
         return json.loads(s)
-
-    # Булевы значения
-    if annotation is bool or "bool" in str(annotation).lower():
+    if isinstance(t, SAEnum):
+        cls = t.enum_class
+        try:
+            return cls(s)
+        except ValueError:
+            try:
+                return cls[s]
+            except KeyError:
+                raise ValueError(f"Допустимо: {', '.join(str(m.value) for m in cls)}") from None
+    if isinstance(t, Boolean):
         if s.lower() in _TRUE:
             return True
         if s.lower() in _FALSE:
             return False
-        raise ValueError("Ожидалось: true/false/1/0")
-
-    # Числовые значения
-    if annotation is int or "int" in str(annotation).lower():
+        raise ValueError("Ожидалось true/false/1/0")
+    if isinstance(t, Integer):
+        return int(s)
+    if isinstance(t, DateTime):
         if s.lstrip("-").isdigit():
-            return int(s)
-        raise ValueError("Ожидалось целое число")
-
-    # Дата и время
-    if "datetime" in str(annotation).lower():
-        if s.lstrip("-").isdigit():
-            return dt.datetime.fromtimestamp(int(s), dt.timezone.utc)
-        val = dt.datetime.fromisoformat(s)
-        return val if val.tzinfo else val.replace(tzinfo=dt.timezone.utc)
-
-    # Enums
-    if isinstance(annotation, type) and issubclass(annotation, Enum):
-        try:
-            return annotation(s)
-        except ValueError:
-            return annotation[s]
-
-    return s
+            return dt.datetime.fromtimestamp(int(s), dt.UTC)
+        value = dt.datetime.fromisoformat(s)
+        return value if value.tzinfo else value.replace(tzinfo=dt.UTC)
+    if isinstance(t, String):
+        return raw
+    raise ValueError(f"Тип {t} не поддерживается")
 
 
-def format_value(value: Any) -> str:
+def format_value(col, value) -> str:
     if value is None:
         return "null"
+    if isinstance(col.type, PydanticJSON):
+        return json.dumps(col.type._adapter.dump_python(value, mode="json"), ensure_ascii=False)
     if isinstance(value, Enum):
         return str(value.value)
     if isinstance(value, dt.datetime):
-        return value.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    if isinstance(value, BaseModel):
-        if hasattr(value, "model_dump_json"):
-            return value.model_dump_json()
-        return value.json()
+        return value.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, default=str)
     return str(value)
 
 
-def render_record(model: type, record: Any, limit: int = 3000, value_limit: int = 150) -> str:
+def render_record(model: type[Doc], record, limit: int = 3000, value_limit: int = 150) -> str:
     lines = []
-    pk = pk_name(model)
-    for f in fields(model):
-        val = getattr(record, f, None)
-        text = format_value(val).replace("\n", " ⏎ ").replace("`", "'")
+    for col in columns(model):
+        text = format_value(col, getattr(record, col.key)).replace("\n", " ⏎ ").replace("`", "'")
         if len(text) > value_limit:
             text = text[:value_limit] + "…"
-        prefix = "🔑 " if f == pk else ""
-        lines.append(f"{prefix}`{f}` = {text}")
-    res = "\n".join(lines)
-    return res if len(res) <= limit else res[: limit - 1] + "…"
+        lines.append(f"{'🔑 ' if col.primary_key else ''}`{col.key}` = {text}")
+    result = "\n".join(lines)
+    return result if len(result) <= limit else result[: limit - 1] + "…"
 
 
-async def find_records(model: type, field: str, raw: str, limit: int = 10) -> list:
-    val = parse_value(model, field, raw)
-    mongo_field = _mongo_field(model, field)
-    res = await model.find({mongo_field: val}).limit(limit).to_list()
-    if not res and field == "division_id":
-        res = await model.find({"id": val}).limit(limit).to_list()
-    return res
+async def find_records(model: type[Doc], field: str, raw: str, limit: int = 10) -> list:
+    col = _column(model, field)
+    value = parse_value(col, raw)
+    stmt = (
+        select(model)
+        .where(getattr(model, field) == value)
+        .order_by(getattr(model, pk_name(model)))
+        .limit(limit)
+    )
+    async with Session() as s:
+        return list((await s.scalars(stmt)).all())
 
 
-async def reload(model: type, record: Any):
+async def reload(model: type[Doc], record):
     pk = pk_name(model)
-    val = getattr(record, pk, None)
-    mongo_pk = _mongo_field(model, pk)
-    res = await model.find_one({mongo_pk: val})
-    if not res and pk == "division_id":
-        res = await model.find_one({"id": val})
-    return res
+    return await model.find_one(getattr(model, pk) == getattr(record, pk))
 
 
-async def update_fields(model: type, record: Any, changes: dict[str, str]):
+async def update_fields(model: type[Doc], record, changes: dict[str, str]):
+    parsed = {}
+    for name, raw in changes.items():
+        col = _column(model, name)
+        if col.primary_key:
+            raise ValueError("Первичный ключ менять нельзя: удалите запись и создайте новую")
+        parsed[name] = (col, parse_value(col, raw))
+
     target = await reload(model, record)
-    if not target:
+    if target is None:
         raise ValueError("Запись уже удалена")
 
-    pk = pk_name(model)
-    mongo_pk = _mongo_field(model, pk)
     diff = []
-    for f, raw in changes.items():
-        if f == pk or _mongo_field(model, f) == mongo_pk:
-            raise ValueError("Первичный ключ менять нельзя")
-        if f not in fields(model):
-            raise ValueError(f"Поле '{f}' отсутствует в модели")
-
-        old_val = getattr(target, f, None)
-        new_val = parse_value(model, f, raw)
-        diff.append((f, format_value(old_val), format_value(new_val)))
-        setattr(target, f, new_val)
-
+    for name, (col, new) in parsed.items():
+        diff.append((name, format_value(col, getattr(target, name)), format_value(col, new)))
+        setattr(target, name, new)
     await target.save()
     return diff, await reload(model, target)
 
@@ -213,7 +148,7 @@ async def update_fields(model: type, record: Any, changes: dict[str, str]):
 @dataclass
 class DossierSection:
     table: str
-    model: type
+    model: type[Doc]
     total: int
     rows: list
 
@@ -221,46 +156,36 @@ class DossierSection:
 async def find_user(raw: str) -> User | None:
     digits = raw.strip().replace("-", "").replace(" ", "")
     if not digits.isdigit():
-        raise ValueError("Нужен числовой Discord ID или статик")
-    if len(digits) >= 15:
-        return await User.find_one(User.discord_id == int(digits))
-    return await User.find_one(User.static == int(digits))
+        raise ValueError("Нужен Discord ID или статик: число, статик можно с дефисом")
+    field = "discord_id" if len(digits) >= 15 else "static"
+    return await User.find_one(getattr(User, field) == int(digits))
 
 
 async def dossier_sections(discord_id: int, per_model: int = 2) -> list[DossierSection]:
     sections: list[DossierSection] = []
-    for name, model in get_models().items():
-        if model in (User, Division, BottomMessage, Counter):
-            continue
-        model_fields = fields(model)
-        fk = next((k for k in _USER_FK if k in model_fields), None)
-        if not fk:
-            continue
-
-        query = {fk: discord_id}
-        total = await model.find(query).count()
-        if not total:
-            continue
-
-        mongo_pk = _mongo_field(model, pk_name(model))
-        rows = await model.find(query).sort(f"-{mongo_pk}").limit(per_model).to_list()
-        sections.append(DossierSection(name, model, total, rows))
+    async with Session() as s:
+        for name, model in get_models().items():
+            if model is User:
+                continue
+            keys = {c.key for c in columns(model)}
+            fk = next((k for k in _USER_FK if k in keys), None)
+            if fk is None:
+                continue
+            cond = getattr(model, fk) == discord_id
+            total = await s.scalar(select(func.count()).select_from(model).where(cond))
+            if not total:
+                continue
+            pk = getattr(model, pk_name(model))
+            rows = list((await s.scalars(select(model).where(cond).order_by(pk.desc()).limit(per_model))).all())
+            sections.append(DossierSection(name, model, total, rows))
     return sections
 
 
-def row_summary(model: type, row: Any) -> str:
-    pk = pk_name(model)
-    val = getattr(row, pk, "?")
+def row_summary(model: type[Doc], row) -> str:
+    text = f"#{getattr(row, pk_name(model))}"
     status = getattr(row, "status", None)
-    return f"#{val} ({status})" if status else f"#{val}"
+    return f"{text} {status}" if status else text
 
 
-async def load_row(model: type, pk_value: Any):
-    pk = pk_name(model)
-    if isinstance(pk_value, str) and pk_value.isdigit() and pk != "name":
-        pk_value = int(pk_value)
-    mongo_pk = _mongo_field(model, pk)
-    res = await model.find_one({mongo_pk: pk_value})
-    if not res and pk == "division_id":
-        res = await model.find_one({"id": pk_value})
-    return res
+async def load_row(model: type[Doc], pk_value: int):
+    return await model.find_one(getattr(model, pk_name(model)) == pk_value)

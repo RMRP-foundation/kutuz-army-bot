@@ -18,6 +18,10 @@ ENVIRONMENT = os.getenv("ENVIRONMENT")
 if not ENVIRONMENT:
     raise Exception("ENVIRONMENT not set")
 
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    raise Exception("DATABASE_URL not found")
+
 MONGO_URI = os.getenv("MONGO_URI")
 if not MONGO_URI:
     MONGO_URI = "mongodb://localhost:27017"

@@ -2,7 +2,6 @@ import asyncio
 import io
 import logging
 from pathlib import Path
-from typing import Any
 
 import discord
 
@@ -12,7 +11,14 @@ from core.config import GUILD_ID
 from database import divisions
 from database.models import Division, User
 from services import admin_db, bottom_messages, presence
-from ui.modals.admin import AddMemberModal, DossierModal, EditFieldModal, SearchModal, guard, SupplyLinkModal
+from ui.modals.admin import (
+    AddMemberModal,
+    DossierModal,
+    EditFieldModal,
+    SearchModal,
+    SupplyLinkModal,
+    guard,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +43,9 @@ def _sep() -> discord.ui.Separator:
 
 
 def _button(label: str, emoji: str | None, callback, style=discord.ButtonStyle.secondary) -> discord.ui.Button:
-    btn = discord.ui.Button(label=label, emoji=emoji, style=style)
-    btn.callback = callback
-    return btn
+    button = discord.ui.Button(label=label, emoji=emoji, style=style)
+    button.callback = callback
+    return button
 
 
 def _row(*items) -> discord.ui.ActionRow:
@@ -50,11 +56,11 @@ def _row(*items) -> discord.ui.ActionRow:
 
 
 def _read_tail(path: Path, limit: int) -> bytes:
-    with path.open("rb") as f:
-        f.seek(0, 2)
-        size = f.tell()
-        f.seek(max(0, size - limit))
-        return f.read()
+    with path.open("rb") as file:
+        file.seek(0, 2)
+        size = file.tell()
+        file.seek(max(0, size - limit))
+        return file.read()
 
 
 class AdminPanel(discord.ui.LayoutView):
@@ -70,6 +76,8 @@ class AdminPanel(discord.ui.LayoutView):
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         return await guard(interaction)
+
+    # -- рендер --
 
     def _show(self, container: discord.ui.Container) -> None:
         self.clear_items()
@@ -92,12 +100,13 @@ class AdminPanel(discord.ui.LayoutView):
         entries = (
             ("📌 Интерфейсы каналов", "Пересоздание закреплённых сообщений подачи заявок", self.on_interfaces),
             ("👤 Досье бойца", "Профиль и последние заявки по Discord ID или статику", self.on_dossier_open),
-            ("🗄️ База данных", "Просмотр, правка и удаление записей коллекций MongoDB", self.on_tables),
+            ("🗄️ База данных", "Просмотр, правка и удаление записей любых таблиц", self.on_tables),
+            ("📦 Нормы склада", "Нормы выдачи по подразделениям и званиям (/supply_norms)", self.on_supply_norms),
         )
         for title, description, callback in entries:
-            sec = discord.ui.Section(accessory=_button("Открыть", None, callback, discord.ButtonStyle.primary))
-            sec.add_item(_text(f"### {title}\n-# {description}"))
-            container.add_item(sec)
+            section = discord.ui.Section(accessory=_button("Открыть", None, callback, discord.ButtonStyle.primary))
+            section.add_item(_text(f"### {title}\n-# {description}"))
+            container.add_item(section)
 
         container.add_item(_sep())
         container.add_item(_text("### Система"))
@@ -145,22 +154,22 @@ class AdminPanel(discord.ui.LayoutView):
     def tables(self, status: str | None = None) -> None:
         self.dossier_id = self.dossier_user = None
         container = discord.ui.Container(accent_color=GREEN)
-        container.add_item(_text("## 🗄️ База данных\n-# Выберите коллекцию для поиска по полю"))
+        container.add_item(_text("## 🗄️ База данных\n-# Выберите таблицу, затем укажите поле и значение для поиска"))
         if status:
             container.add_item(_text(_clip(status, 1500)))
         container.add_item(_sep())
 
-        models_map = admin_db.get_models()
+        models = admin_db.get_models()
         select = discord.ui.Select(
-            placeholder="Коллекция…",
+            placeholder="Таблица…",
             options=[
                 discord.SelectOption(label=name, description=model.__name__)
-                for name, model in models_map.items()
+                for name, model in models.items()
             ][:25],
         )
 
         async def on_pick(interaction: discord.Interaction):
-            await interaction.response.send_modal(SearchModal(self, models_map[select.values[0]]))
+            await interaction.response.send_modal(SearchModal(self, models[select.values[0]]))
 
         select.callback = on_pick
         container.add_item(_row(select))
@@ -194,7 +203,7 @@ class AdminPanel(discord.ui.LayoutView):
 
             async def on_pick(interaction: discord.Interaction):
                 table, pk = select.values[0].rsplit(":", 1)
-                await self.open_request(interaction, table, pk)
+                await self.open_request(interaction, table, int(pk))
 
             select.callback = on_pick
             container.add_item(_row(select))
@@ -210,8 +219,7 @@ class AdminPanel(discord.ui.LayoutView):
 
     def record_screen(self, note: str | None = None) -> None:
         pk = admin_db.pk_name(self.model)
-        table_name = getattr(self.model.Settings, "name", self.model.__name__)
-        header = f"## 🗄️ {table_name}\n-# {pk} = {getattr(self.record, pk)}"
+        header = f"## 🗄️ {self.model.__tablename__}\n-# {pk} = {getattr(self.record, pk)}"
         if self.found > 1:
             header += f" · найдено {self.found}{'+' if self.found >= 10 else ''}, показана первая"
 
@@ -238,10 +246,9 @@ class AdminPanel(discord.ui.LayoutView):
 
     def delete_screen(self) -> None:
         pk = admin_db.pk_name(self.model)
-        table_name = getattr(self.model.Settings, "name", self.model.__name__)
         container = discord.ui.Container(accent_color=RED)
         container.add_item(_text(
-            f"## 🗑️ Удалить запись?\n-# {table_name} · {pk} = {getattr(self.record, pk)} · действие необратимо"
+            f"## 🗑️ Удалить запись?\n-# {self.model.__tablename__} · {pk} = {getattr(self.record, pk)} · действие необратимо"
         ))
         container.add_item(_sep())
         container.add_item(_text(admin_db.render_record(self.model, self.record, limit=2000, value_limit=100)))
@@ -252,7 +259,39 @@ class AdminPanel(discord.ui.LayoutView):
         ))
         self._show(container)
 
-    # -- Навигация --
+    # -- ссылка склада --
+
+    async def on_supply_link_open(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(SupplyLinkModal(self))
+
+    async def update_supply_link(self, interaction: discord.Interaction, new_url: str):
+        """Сохраняет ссылку в БД, меняет её в config и обновляет сообщение склада."""
+        try:
+            from database.models import Setting
+
+            setting = await Setting.find_one(Setting.key == "supply_info_link")
+            if setting:
+                setting.value = new_url
+                await setting.save()
+            else:
+                await Setting(key="supply_info_link", value=new_url).create()
+
+            config.SUPPLY_INFO_LINK = new_url
+
+            channel_id = config.CHANNELS.get("storage_requests")
+            target = bottom_messages.get_targets().get(channel_id)
+            if target:
+                await bottom_messages.refresh_now(self.bot, target)
+
+            status = f"✅ Ссылка на склад обновлена:\n{new_url}"
+        except Exception as error:
+            logger.exception("Failed to update supply link")
+            status = f"❌ Ошибка обновления: {error}"
+
+        self.interfaces(status)
+        await self._push(interaction)
+
+    # -- навигация --
 
     async def on_home(self, interaction: discord.Interaction):
         self.home()
@@ -269,6 +308,10 @@ class AdminPanel(discord.ui.LayoutView):
     async def on_dossier_open(self, interaction: discord.Interaction):
         await interaction.response.send_modal(DossierModal(self))
 
+    async def on_supply_norms(self, interaction: discord.Interaction):
+        from ui.views.supply_norms import SupplyNormsPanel
+        await interaction.response.send_message(view=SupplyNormsPanel(), ephemeral=True)
+
     async def _after_record(self, interaction: discord.Interaction, status: str | None = None) -> None:
         if self.dossier_id is not None:
             user = await User.find_one(User.discord_id == self.dossier_id)
@@ -283,7 +326,7 @@ class AdminPanel(discord.ui.LayoutView):
         await interaction.response.defer()
         await self._after_record(interaction)
 
-    # -- Системные действия --
+    # -- системные действия --
 
     async def _system(self, interaction: discord.Interaction, action) -> None:
         await interaction.response.defer()
@@ -337,7 +380,7 @@ class AdminPanel(discord.ui.LayoutView):
             return
         await interaction.followup.send(file=discord.File(io.BytesIO(data), filename="bot.log"), ephemeral=True)
 
-    # -- Интерфейсы каналов --
+    # -- интерфейсы каналов --
 
     async def refresh_one(self, interaction: discord.Interaction, channel_id: int) -> None:
         await interaction.response.defer()
@@ -360,7 +403,7 @@ class AdminPanel(discord.ui.LayoutView):
         self.interfaces("\n".join(lines) or "Реестр пуст")
         await self._push(interaction)
 
-    # -- Досье --
+    # -- досье --
 
     async def _load_dossier(self, user: User, status: str | None = None) -> None:
         sections = await admin_db.dossier_sections(user.discord_id)
@@ -396,7 +439,7 @@ class AdminPanel(discord.ui.LayoutView):
             self.record_screen()
         await self._push(interaction)
 
-    async def open_request(self, interaction: discord.Interaction, table: str, pk: Any) -> None:
+    async def open_request(self, interaction: discord.Interaction, table: str, pk: int) -> None:
         await interaction.response.defer()
         model = admin_db.get_models()[table]
         row = await admin_db.load_row(model, pk)
@@ -407,7 +450,7 @@ class AdminPanel(discord.ui.LayoutView):
         self.record_screen()
         await self._push(interaction)
 
-    # -- Инспектор БД --
+    # -- инспектор БД --
 
     async def search(self, interaction: discord.Interaction, model, field: str, raw: str) -> None:
         try:
@@ -416,9 +459,8 @@ class AdminPanel(discord.ui.LayoutView):
             self.tables(f"❌ `{type(error).__name__}`: {error}")
             await self._push(interaction)
             return
-        table_name = getattr(model.Settings, "name", model.__name__)
         if not records:
-            self.tables(f"🔍 `{table_name}`: ничего не найдено")
+            self.tables(f"🔍 `{model.__tablename__}`: ничего не найдено")
             await self._push(interaction)
             return
         self.dossier_id = self.dossier_user = None
@@ -465,7 +507,6 @@ class AdminPanel(discord.ui.LayoutView):
     async def on_delete_confirm(self, interaction: discord.Interaction):
         await interaction.response.defer()
         pk = getattr(self.record, admin_db.pk_name(self.model))
-        table_name = getattr(self.model.Settings, "name", self.model.__name__)
         try:
             await self.record.delete()
             if self.model is Division:
@@ -474,35 +515,4 @@ class AdminPanel(discord.ui.LayoutView):
             self.record_screen(f"❌ Не удалено: `{type(error).__name__}`: {error}")
             await self._push(interaction)
             return
-        await self._after_record(interaction, f"🗑️ Удалено: `{table_name}` · `{pk}`")
-
-    async def on_supply_link_open(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(SupplyLinkModal(self))
-
-    async def update_supply_link(self, interaction: discord.Interaction, new_url: str):
-        """Сохраняет ссылку в БД, меняет её в config и обновляет сообщение склада."""
-        try:
-            from database.models import Setting
-
-            setting = await Setting.find_one(Setting.key == "supply_info_link")
-            if setting:
-                setting.value = new_url
-                await setting.save()
-            else:
-                setting = Setting(key="supply_info_link", value=new_url)
-                await setting.create()
-
-            config.SUPPLY_INFO_LINK = new_url
-
-            channel_id = config.CHANNELS.get("storage_requests")
-            target = bottom_messages.get_targets().get(channel_id)
-            if target:
-                await bottom_messages.refresh_now(self.bot, target)
-
-            status = f"✅ Ссылка на склад обновлена:\n{new_url}"
-        except Exception as error:
-            logger.exception("Failed to update supply link")
-            status = f"❌ Ошибка обновления: {error}"
-
-        self.interfaces(status)
-        await self._push(interaction)
+        await self._after_record(interaction, f"🗑️ Удалено: `{self.model.__tablename__}` · `{pk}`")

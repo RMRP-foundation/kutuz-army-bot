@@ -8,7 +8,6 @@ from discord.ext import commands
 from core.config import GUILD_ID, SENTRY_DSN
 from database import divisions
 from database.connection import establish_db_connection
-from database.models import RoleRequest, TimeoffRequest, ReinstatementRequest
 from error_handling import _custom_view_on_error, on_tree_error, on_command_error
 from ui.views import load_buttons
 from services.audit import audit_logger
@@ -30,69 +29,6 @@ sentry_sdk.init(
 discord.ui.View.on_error = _custom_view_on_error
 discord.ui.LayoutView.on_error = _custom_view_on_error
 
-async def run_migrations() -> None:
-    """
-    Миграция статусов заявок со старой схемы (Кутуз) на новую схему (Арбат).
-    Переводит устаревшие булевы поля checked/approved в единое поле status.
-    """
-    logger.info("Запуск миграций базы данных...")
-
-    # 1. Миграция ReinstatementRequest
-    reinstatement_col = ReinstatementRequest.get_pymongo_collection()
-    res_reinst = await reinstatement_col.update_many(
-        {"status": {"$exists": False}},
-        [
-            {
-                "$set": {
-                    "status": {
-                        "$cond": [
-                            {"$eq": ["$checked", False]},
-                            "PENDING",
-                            {
-                                "$cond": [
-                                    {"$eq": ["$approved", True]},
-                                    "APPROVED",
-                                    "REJECTED",
-                                ]
-                            },
-                        ]
-                    }
-                }
-            }
-        ],
-    )
-    if res_reinst.modified_count > 0:
-        logger.info(f"Миграция ReinstatementRequest: обновлено {res_reinst.modified_count} записей.")
-
-    # 2. Миграция RoleRequest и TimeoffRequest (если остались старые документы без status)
-    for model in (RoleRequest, TimeoffRequest):
-        col = model.get_pymongo_collection()
-        res = await col.update_many(
-            {"status": {"$exists": False}},
-            [
-                {
-                    "$set": {
-                        "status": {
-                            "$cond": [
-                                {"$eq": ["$checked", False]},
-                                "PENDING",
-                                {
-                                    "$cond": [
-                                        {"$eq": ["$approved", True]},
-                                        "APPROVED",
-                                        "REJECTED",
-                                    ]
-                                },
-                            ]
-                        }
-                    }
-                }
-            ],
-        )
-        if res.modified_count > 0:
-            logger.info(f"Миграция {model.__name__}: обновлено {res.modified_count} записей.")
-
-    logger.info("Миграции базы данных успешно завершены.")
 
 class Bot(commands.Bot):
     def __init__(self, *args, **kwargs):
@@ -102,7 +38,6 @@ class Bot(commands.Bot):
         print("done")
         logger.info(f"Logged in as {self.user} (ID: {self.user.id})")
         logger.info("------")
-        await run_migrations()
         from cogs.leave import restore_leave_timers
         await restore_leave_timers(self)
 
@@ -115,6 +50,9 @@ class Bot(commands.Bot):
     async def setup_hook(self):
         await establish_db_connection()
         await divisions.load()
+
+        from services import supply_norms
+        await supply_norms.load()
 
         from core import config
         from database.models import Setting

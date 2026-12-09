@@ -234,7 +234,7 @@ class PromotionService:
         target_user_db = await User.get_by_discord_id(req.user_id)
         if not target_user_db or target_user_db.rank is None:
             await atomic_status_transition(
-                PromotionRequest.get_pymongo_collection(), request_id, RequestStatus.APPROVED, RequestStatus.REJECTED,
+                PromotionRequest, request_id, RequestStatus.APPROVED, RequestStatus.REJECTED,
                 extra_fields={"reviewer_id": interaction.user.id, "reject_reason": "Военнослужащий уволен."},
             )
             raise ServiceError("❌ Военнослужащий больше не состоит на службе.")

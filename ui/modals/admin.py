@@ -25,13 +25,12 @@ class ServiceModal(discord.ui.Modal):
 
 class SearchModal(ServiceModal):
     def __init__(self, panel: "AdminPanel", model):
-        table_name = getattr(model.Settings, "name", model.__name__)
-        super().__init__(title=f"Поиск · {table_name}"[:45])
+        super().__init__(title=f"Поиск · {model.__tablename__}"[:45])
         self.panel, self.model = panel, model
         self.field = discord.ui.TextInput(default=admin_db.pk_name(model), max_length=64)
         self.value = discord.ui.TextInput(max_length=200)
         self.add_item(discord.ui.Label(
-            text="Поле", description="Поле документа для поиска", component=self.field
+            text="Поле", description="Колонка для поиска (по умолчанию — первичный ключ)", component=self.field
         ))
         self.add_item(discord.ui.Label(text="Значение", component=self.value))
 
@@ -46,7 +45,7 @@ class EditFieldModal(ServiceModal):
         self.panel = panel
         self.field = discord.ui.TextInput(max_length=64)
         self.value = discord.ui.TextInput(style=discord.TextStyle.paragraph, required=False, max_length=4000)
-        self.add_item(discord.ui.Label(text="Поле", component=self.field))
+        self.add_item(discord.ui.Label(text="Колонка", component=self.field))
         self.add_item(discord.ui.Label(
             text="Новое значение", description="null — стереть значение", component=self.value
         ))

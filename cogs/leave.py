@@ -78,7 +78,7 @@ async def schedule_leave_activation(bot: Bot, request: LeaveRequest):
 async def _expire_leave(bot: Bot, request_id: int):
     """Завершает отпуск по истечении срока."""
     updated_dict = await atomic_status_transition(
-        LeaveRequest.get_pymongo_collection(), request_id, RequestStatus.APPROVED, RequestStatus.EXPIRED,
+        LeaveRequest, request_id, RequestStatus.APPROVED, RequestStatus.EXPIRED,
     )
     if not updated_dict:
         return

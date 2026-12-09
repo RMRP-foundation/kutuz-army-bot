@@ -3,7 +3,6 @@ import random
 from typing import Iterable, TypeVar
 
 import discord
-from beanie.odm.operators.find.comparison import In
 from discord.utils import MISSING
 
 from core.config import RANK_ROLES
@@ -57,9 +56,8 @@ async def require_no_active_request(
     user_field: str = "user_id",
     error_message: str | None = None,
 ) -> None:
-    """Проверяет отсутствие активной заявки у пользователя, иначе бросает ServiceError."""
     col = getattr(model, user_field)
-    existing = await model.find_one(col == user_id, In(model.status, list(statuses)))
+    existing = await model.find_one(col == user_id, model.status.in_(statuses))
     if existing:
         raise ServiceError(
             error_message or f"❌ У вас уже есть активная заявка #{existing.id} на рассмотрении."

@@ -3,9 +3,11 @@ import logging
 from dataclasses import dataclass
 
 import discord
+from sqlalchemy.dialects.postgresql import insert
 
 from core.config import GUILD_ID, SERVICE_ACCOUNT_IDS
 from database import divisions
+from database.connection import Session
 from database.models import User
 from utils.roles import get_rank_from_roles
 
@@ -23,40 +25,31 @@ class PresenceResult:
 
 
 async def init_user(member: discord.Member) -> tuple[User, bool]:
-    """Инициализирует профиль бойца по ролям Discord при первом взаимодействии."""
     user = await User.get_by_discord_id(member.id)
     if user is not None and user.pre_inited:
         return user, False
 
     div, pos = divisions.get_user_data(member)
-    rank = get_rank_from_roles(member.roles)
-
-    if user is None:
-        user = User(
-            discord_id=member.id,
-            division=div.division_id if div else None,
-            position=pos.name if pos else None,
-            rank=rank,
-            pre_inited=True,
-        )
-        await user.create()
-        return user, True
-
-    user.division = div.division_id if div else None
-    user.position = pos.name if pos else None
-    user.rank = rank
-    user.pre_inited = True
-    await user.save()
-    return user, True
+    values = {
+        "division": div.division_id if div else None,
+        "position": pos.name if pos else None,
+        "rank": get_rank_from_roles(member.roles),
+        "pre_inited": True,
+    }
+    stmt = insert(User).values(discord_id=member.id, **values)
+    stmt = stmt.on_conflict_do_update(index_elements=["discord_id"], set_=values)
+    async with Session() as s:
+        await s.execute(stmt)
+        await s.commit()
+    return await User.get_by_discord_id(member.id), True
 
 
 async def check(bot: discord.Client) -> PresenceResult:
-    """Опрашивает сервер по REST для выявления ушедших бойцов с рангом."""
     guild = bot.get_guild(GUILD_ID)
     if guild is None:
         raise RuntimeError(f"Гильдия {GUILD_ID} не найдена в кэше бота")
 
-    users = await User.find({"rank": {"$ne": None}}).to_list()
+    users = await User.find(User.rank.is_not(None)).to_list()
     ids = [u.discord_id for u in users if u.discord_id not in SERVICE_ACCOUNT_IDS]
 
     absent: set[int] = set()

@@ -1,5 +1,6 @@
 import logging
 
+import discord
 from discord.ext import commands, tasks
 
 from bot import Bot
@@ -51,7 +52,13 @@ class AutoDismissal(commands.Cog):
 
         from ui.views.dismissal import DismissalManagementView
 
-        full_name = user_db.full_name or str(discord_id)
+        full_name = user_db.full_name
+        if not full_name:
+            try:
+                full_name = (await self.bot.getch_user(discord_id)).display_name
+            except discord.HTTPException:
+                full_name = str(discord_id)
+
         try:
             await DismissalService.submit_dismissal(
                 bot=self.bot,

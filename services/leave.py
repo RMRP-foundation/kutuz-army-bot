@@ -184,7 +184,7 @@ class LeaveService:
         target_user_db = await User.get_by_discord_id(req.user_id)
         if not target_user_db or target_user_db.rank is None:
             await atomic_status_transition(
-                LeaveRequest.get_pymongo_collection(), request_id, RequestStatus.PENDING, RequestStatus.REJECTED,
+                LeaveRequest, request_id, RequestStatus.PENDING, RequestStatus.REJECTED,
                 extra_fields={"reviewer_id": interaction.user.id},
             )
             raise ServiceError("❌ Пользователь не состоит на службе.")

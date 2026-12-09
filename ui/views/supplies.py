@@ -9,14 +9,32 @@ from core.constants import SUPPLY_ITEMS
 from core.exceptions import ServiceError
 from database.models import SupplyRequest, User
 from database.status import RequestStatus
+from services import supply_norms
 from services.authorization import AuthorizationService
 from services.supplies import SupplyService
-from ui.embeds.supplies import supplies_embed
+from ui.embeds.supplies import add_norm_field, supplies_embed
 from ui.modals.supplies import ItemAmountModal
-from utils.helpers import safe_respond, random_loading_message, safe_edit_message, require_request
+from utils.helpers import random_loading_message, require_request, safe_edit_message, safe_respond
 from utils.permissions import is_senior_officer
 
 logger = logging.getLogger(__name__)
+
+
+def item_options(category: str, request: SupplyRequest, requester: User | None) -> list[discord.SelectOption]:
+    """Предметы категории, доступные заявителю по норме, с подсказкой о лимите."""
+    norm = supply_norms.norm_for_user(requester)
+    allowed = supply_norms.allowed_items(category, norm)
+    options = []
+    for item in SUPPLY_ITEMS[category]:
+        current_qty = request.items.get(item, 0)
+        if item not in allowed and current_qty <= 0:
+            continue
+        desc = f"В корзине: {current_qty}" if current_qty > 0 else "Нет в корзине"
+        hint = "не положено по норме, поставьте 0" if item not in allowed else supply_norms.item_hint(item, norm)
+        if hint:
+            desc = f"{desc} · {hint}"
+        options.append(discord.SelectOption(label=item, description=desc[:100]))
+    return options
 
 
 class ItemSelectView(discord.ui.View):
@@ -24,20 +42,13 @@ class ItemSelectView(discord.ui.View):
 
     def __init__(
         self,
-        category: str,
+        options: list[discord.SelectOption],
         request: SupplyRequest,
         parent_view: "SupplyBuilderView",
     ):
         super().__init__(timeout=60)
         self.request = request
         self.parent_view = parent_view
-
-        options = []
-        items = SUPPLY_ITEMS[category]
-        for item in items:
-            current_qty = self.request.items.get(item, 0)
-            desc = f"В корзине: {current_qty}" if current_qty > 0 else "Нет в корзине"
-            options.append(discord.SelectOption(label=item, description=desc))
 
         select = discord.ui.Select(
             placeholder="Выберите предмет...",
@@ -65,7 +76,7 @@ class ItemSelectView(discord.ui.View):
                 temp_items[item_name] = new_qty
 
             try:
-                SupplyService.validate_limits(temp_items)
+                SupplyService.validate_limits(temp_items, self.parent_view.requester)
             except ServiceError as error:
                 await safe_respond(interaction, error.message)
                 return
@@ -86,8 +97,14 @@ class CategorySelectButton(discord.ui.Button):
         self.request = request
 
     async def callback(self, interaction: discord.Interaction):
+        parent: SupplyBuilderView = self.view  # type: ignore
+        options = item_options(self.category, self.request, parent.requester)
+        if not options:
+            await safe_respond(interaction, f"🚫 По вашей норме из категории «{self.category}» ничего не выдаётся.")
+            return
+
         await safe_respond(interaction, f"⌛ Открываем категорию: {self.category}...", ephemeral=True)
-        view = ItemSelectView(self.category, self.request, self.view)  # type: ignore
+        view = ItemSelectView(options, self.request, parent)
         await interaction.edit_original_response(content=f"📂 Категория: **{self.category}**", view=view)
 
 
@@ -96,11 +113,13 @@ class SupplyBuilderView(discord.ui.View):
         self,
         request: SupplyRequest,
         original_interaction: discord.Interaction,
+        requester: User | None,
         is_edit_mode: bool = False,
     ):
         super().__init__(timeout=900)
         self.request = request
         self.original_interaction = original_interaction
+        self.requester = requester
         self.is_edit_mode = is_edit_mode
         self.update_buttons()
 
@@ -129,16 +148,23 @@ class SupplyBuilderView(discord.ui.View):
         submit_btn.callback = self.submit_callback
         self.add_item(submit_btn)
 
-    async def refresh_embed(self, interaction: discord.Interaction):
-        self.update_buttons()
-        target_user = await User.get_by_discord_id(self.request.user_id)
-        embed = supplies_embed(self.request, target_user)
+    def build_embed(self) -> discord.Embed:
+        embed = supplies_embed(self.request, self.requester)
 
         if self.is_edit_mode:
             embed.title = f"🛠 Редактирование заявки #{self.request.id}"
+            embed.set_footer(text=f"Режим редактирования ({constants.RANKS[constants.RankIndex.MAJOR]}+ или автор)")
         elif self.request.status == RequestStatus.DRAFT:
             embed.title = "🛠 Создание заявки на склад"
             embed.set_footer(text="Выберите категорию, чтобы добавить предметы.")
+
+        add_norm_field(embed, self.requester)
+        return embed
+
+    async def refresh_embed(self, interaction: discord.Interaction):
+        self.update_buttons()
+        self.requester = await User.get_by_discord_id(self.request.user_id)
+        embed = self.build_embed()
 
         try:
             if not interaction.response.is_done():
@@ -166,13 +192,17 @@ class SupplyBuilderView(discord.ui.View):
             await safe_respond(interaction, random_loading_message(), ephemeral=True)
 
             if self.is_edit_mode:
-                await SupplyService.update_supply_items(interaction=interaction, request=self.request,
-                                                        items=self.request.items)
+                await SupplyService.update_supply_items(
+                    interaction=interaction, request=self.request, items=self.request.items
+                )
                 await safe_respond(interaction, "✅ Изменения сохранены.")
             else:
                 await SupplyService.submit_supply(
-                    interaction=interaction, request=self.request, items=self.request.items,
-                    user_db=user_db, view_factory=SupplyManagementView,
+                    interaction=interaction,
+                    request=self.request,
+                    items=self.request.items,
+                    user_db=user_db,
+                    view_factory=SupplyManagementView,
                 )
                 try:
                     await self.original_interaction.delete_original_response()
@@ -215,21 +245,19 @@ class SupplyManageButton(
     async def callback(self, interaction: Interaction) -> None:
         try:
             officer = await AuthorizationService.require_active_soldier(interaction)
-
             req = await require_request(SupplyRequest, self.request_id)
 
             if self.action == "edit":
                 is_author = officer.discord_id == req.user_id
                 is_staff = is_senior_officer(officer)
                 if not (is_author or is_staff):
-                    raise ServiceError(f"❌ Редактирование доступно только автору или со звания {constants.RANKS[constants.RankIndex.MAJOR]}+.")
+                    raise ServiceError(
+                        f"❌ Редактирование доступно только автору или со звания {constants.RANKS[constants.RankIndex.MAJOR]}+."
+                    )
 
-                view = SupplyBuilderView(req, interaction, is_edit_mode=True)
                 target_user = await User.get_by_discord_id(req.user_id)
-                embed = supplies_embed(req, target_user)
-                embed.title = f"🛠 Редактирование заявки #{req.id}"
-                embed.set_footer(text="Режим редактирования (Майор+)")
-                await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+                view = SupplyBuilderView(req, interaction, requester=target_user, is_edit_mode=True)
+                await interaction.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
                 return
 
             await safe_respond(interaction, random_loading_message())
@@ -273,12 +301,8 @@ class SupplyCreateView(discord.ui.View):
                 await SupplyService.validate_can_apply(user_db, interaction.user)
 
             draft = await SupplyService.create_draft(interaction.user.id)
-            view = SupplyBuilderView(draft, interaction)
-            embed = supplies_embed(draft, user_db)
-            embed.title = "🛠 Создание заявки на склад"
-            embed.set_footer(text="Используйте кнопки категорий ниже для добавления предметов.")
-
-            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+            view = SupplyBuilderView(draft, interaction, requester=user_db)
+            await interaction.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
 
         except ServiceError as error:
             await safe_respond(interaction, error.message)

@@ -4,22 +4,25 @@ from dataclasses import dataclass
 from typing import Callable
 
 import discord
+from sqlalchemy import update
 
 from core import config, constants
 from core.constants import SUPPLY_ITEMS, SUPPLY_LIMITS
 from core.exceptions import ServiceError
+from database.connection import Session
 from database.counters import get_next_id
 from database.models import SupplyRequest, User
 from database.status import RequestStatus
+from services import supply_norms
 from ui.embeds.supplies import supplies_embed
 from ui.embeds.supplies_audit import supply_issuance_embed
-from utils.helpers import safe_edit_message, safe_publish_request, build_mentions, require_request
 from utils.atomic import atomic_transition
+from utils.helpers import build_mentions, require_request, safe_edit_message, safe_publish_request
 from utils.permissions import has_penalty_roles, is_senior_officer
 
 logger = logging.getLogger(__name__)
 
-SUPPLY_COOLDOWN_HOURS = 3
+SUPPLY_COOLDOWN_HOURS = 6
 
 
 @dataclass(frozen=True)
@@ -33,12 +36,8 @@ class SupplyActionResult:
 class SupplyService:
 
     @staticmethod
-    def validate_limits(items: dict[str, int]) -> None:
-        """Проверяет поштучные и категориальные лимиты заказа.
-
-        Raises:
-            ServiceError: Если корзина пуста либо какой-то лимит превышен.
-        """
+    def validate_limits(items: dict[str, int], requester: User | None) -> None:
+        """Проверяет поштучные, категориальные лимиты заказа и норму заявителя."""
         if not items:
             raise ServiceError("❌ Корзина пуста! Выберите хотя бы один предмет.")
 
@@ -74,13 +73,10 @@ class SupplyService:
         if cat_counts["Медикаменты"] > med_limit:
             raise ServiceError(f"❌ Лимит на Медикаменты (всего): максимум {med_limit} шт.")
 
+        supply_norms.validate_for_user(items, requester)
+
     @staticmethod
     def _check_supply_cooldown(last_supply_at: datetime.datetime | None, subject: str = "У вас") -> None:
-        """Проверяет, не действует ли ещё кулдаун после последнего получения склада.
-
-        Raises:
-            ServiceError: Если кулдаун ещё не истёк.
-        """
         if not last_supply_at:
             return
 
@@ -93,21 +89,20 @@ class SupplyService:
 
     @staticmethod
     async def validate_can_apply(user_db: User, member: discord.Member) -> None:
-        """Проверяет минимальное звание, отсутствие взысканий, активных заявок и кулдаун.
-
-        Raises:
-            ServiceError: Если не выполнено любое из условий.
-        """
         min_rank = constants.RankIndex.SENIOR_SERGEANT
         if (user_db.rank or 0) < min_rank:
             raise ServiceError(f"❌ Доступно со звания {constants.RANKS[min_rank]}.")
+
+        supply_norms.ensure_division_open(user_db)
 
         if has_penalty_roles(member):
             raise ServiceError("❌ Вы не можете создавать заявки на склад, пока у вас есть активные дисциплинарные взыскания.")
 
         cutoff = discord.utils.utcnow() - datetime.timedelta(hours=24)
         existing = await SupplyRequest.find_one(
-            SupplyRequest.user_id == user_db.discord_id, SupplyRequest.status == RequestStatus.PENDING, SupplyRequest.created_at >= cutoff,
+            SupplyRequest.user_id == user_db.discord_id,
+            SupplyRequest.status == RequestStatus.PENDING,
+            SupplyRequest.created_at >= cutoff,
         )
         if existing:
             raise ServiceError(f"❌ У вас уже есть активная заявка #{existing.id}. Дождитесь её рассмотрения.")
@@ -116,13 +111,11 @@ class SupplyService:
 
     @staticmethod
     def _validate_reviewer_permissions(officer: User) -> None:
-        """Проверяет права офицера на рассмотрение склада (Майор+)."""
         if not is_senior_officer(officer):
             raise ServiceError(f"❌ Недостаточно прав для этого действия (требуется {constants.RANKS[constants.RankIndex.MAJOR]}+).")
 
     @staticmethod
     async def create_draft(user_id: int) -> SupplyRequest:
-        """Создаёт пустой черновик заявки на склад."""
         new_id = await get_next_id("supply_requests")
         req = SupplyRequest(id=new_id, user_id=user_id, status=RequestStatus.DRAFT)
         await req.create()
@@ -130,10 +123,12 @@ class SupplyService:
 
     @staticmethod
     async def publish_request(interaction: discord.Interaction, request: SupplyRequest, user_db: User, view: discord.ui.View) -> None:
-        """Публикует готовую заявку на склад в канал и сохраняет message_id."""
         msg_id = await safe_publish_request(
-            channel=interaction.channel, request=request, embed=supplies_embed(request, user_db),
-            content=build_mentions(request.user_id), view=view,
+            channel=interaction.channel,
+            request=request,
+            embed=supplies_embed(request, user_db),
+            content=build_mentions(request.user_id),
+            view=view,
             error_message="❌ Не удалось отправить заявку в канал. Попробуйте ещё раз.",
         )
         request.message_id = msg_id
@@ -144,19 +139,21 @@ class SupplyService:
 
     @classmethod
     async def submit_supply(
-        cls, interaction: discord.Interaction, request: SupplyRequest, items: dict[str, int],
-        user_db: User, view_factory: Callable[[int], discord.ui.View],
+        cls,
+        interaction: discord.Interaction,
+        request: SupplyRequest,
+        items: dict[str, int],
+        user_db: User,
+        view_factory: Callable[[int], discord.ui.View],
     ) -> None:
-        """Проверяет лимиты и кулдаун, атомарно переводит заявку из DRAFT в PENDING, публикует.
-
-        Raises:
-            ServiceError: Если лимиты нарушены, действует кулдаун, либо заявка уже отправлена.
-        """
-        cls.validate_limits(items)
+        cls.validate_limits(items, user_db)
         cls._check_supply_cooldown(user_db.last_supply_at)
 
         request = await atomic_transition(
-            SupplyRequest, request.id, RequestStatus.DRAFT, RequestStatus.PENDING,
+            SupplyRequest,
+            request.id,
+            RequestStatus.DRAFT,
+            RequestStatus.PENDING,
             extra_fields={"items": items, "created_at": discord.utils.utcnow()},
             error_message="❌ Заявка уже отправлена.",
         )
@@ -165,20 +162,17 @@ class SupplyService:
 
     @classmethod
     async def update_supply_items(cls, interaction: discord.Interaction, request: SupplyRequest, items: dict[str, int]) -> None:
-        """Сохраняет изменённые предметы в режиме редактирования и синхронизирует опубликованное сообщение.
-
-        Raises:
-            ServiceError: Если лимиты нарушены либо заявку уже обработал другой офицер.
-        """
-        cls.validate_limits(items)
+        target_user = await User.get_by_discord_id(request.user_id)
+        cls.validate_limits(items, target_user)
 
         fresh = await atomic_transition(
-            SupplyRequest, request.id, RequestStatus.PENDING, RequestStatus.PENDING,
+            SupplyRequest,
+            request.id,
+            RequestStatus.PENDING,
+            RequestStatus.PENDING,
             extra_fields={"items": items},
             error_message="❌ Заявка уже обработана другим офицером.",
         )
-
-        target_user = await User.get_by_discord_id(fresh.user_id)
 
         if fresh.message_id:
             channel = interaction.client.get_channel(config.CHANNELS["storage_requests"])
@@ -187,13 +181,7 @@ class SupplyService:
 
     @classmethod
     async def approve_supply(cls, interaction: discord.Interaction, request_id: int, officer: User) -> SupplyActionResult:
-        """Одобряет заявку на склад, фиксирует КД, авто-отклоняет другие ожидающие заявки автора, шлёт аудит.
-
-        Raises:
-            ServiceError: Если заявка не найдена/уже обработана, заявитель не найден, либо действует КД.
-        """
         req = await require_request(SupplyRequest, request_id)
-
         cls._validate_reviewer_permissions(officer)
 
         target_user = await User.get_by_discord_id(req.user_id)
@@ -201,29 +189,41 @@ class SupplyService:
             raise ServiceError("❌ Заявитель не найден в базе данных.")
 
         cls._check_supply_cooldown(target_user.last_supply_at, subject="У пользователя")
+        cls.validate_limits(req.items, target_user)
 
         now = discord.utils.utcnow()
         request = await atomic_transition(
-            SupplyRequest, request_id, RequestStatus.PENDING, RequestStatus.APPROVED,
+            SupplyRequest,
+            request_id,
+            RequestStatus.PENDING,
+            RequestStatus.APPROVED,
             extra_fields={"reviewer_id": interaction.user.id, "reviewed_at": now},
         )
 
         target_user.last_supply_at = now
         await target_user.save()
 
-        await SupplyRequest.get_pymongo_collection().update_many(
-            {"user_id": request.user_id, "status": RequestStatus.PENDING, "_id": {"$ne": request.id}},
-            {"$set": {
-                "status": RequestStatus.REJECTED,
-                "reviewer_id": interaction.client.user.id if interaction.client.user else None,
-                "reviewed_at": now,
-            }},
-        )
+        async with Session() as s:
+            await s.execute(
+                update(SupplyRequest)
+                .where(
+                    SupplyRequest.user_id == request.user_id,
+                    SupplyRequest.status == RequestStatus.PENDING,
+                    SupplyRequest.id != request.id,
+                )
+                .values(
+                    status=RequestStatus.REJECTED,
+                    reviewer_id=interaction.client.user.id if interaction.client.user else None,
+                    reviewed_at=now,
+                )
+            )
+            await s.commit()
 
         await cls._send_storage_audit(interaction, request)
 
         return SupplyActionResult(
-            request=request, embed=supplies_embed(request, target_user),
+            request=request,
+            embed=supplies_embed(request, target_user),
             message=f"✅ Заявка #{request_id} одобрена. КД установлено.",
         )
 
@@ -233,8 +233,9 @@ class SupplyService:
         if not audit_channel:
             return
 
-        embed_audit = supply_issuance_embed(interaction.user, request.user_id, request.items, request,
-                                            interaction.message.jump_url)
+        embed_audit = supply_issuance_embed(
+            interaction.user, request.user_id, request.items, request, interaction.message.jump_url
+        )
         try:
             await audit_channel.send(content=build_mentions(request.user_id), embed=embed_audit)
         except discord.HTTPException as error:
@@ -244,25 +245,22 @@ class SupplyService:
         await request_refresh(interaction.client, config.CHANNELS["storage_audit"])
 
     @classmethod
-    async def reject_supply(cls, interaction: discord.Interaction, request_id: int,
-                            officer: User) -> SupplyActionResult:
-        """Отклоняет заявку на склад.
-
-        Raises:
-            ServiceError: Если заявка не найдена/уже обработана.
-        """
+    async def reject_supply(cls, interaction: discord.Interaction, request_id: int, officer: User) -> SupplyActionResult:
         await require_request(SupplyRequest, request_id)
-
         cls._validate_reviewer_permissions(officer)
 
         request = await atomic_transition(
-            SupplyRequest, request_id, RequestStatus.PENDING, RequestStatus.REJECTED,
+            SupplyRequest,
+            request_id,
+            RequestStatus.PENDING,
+            RequestStatus.REJECTED,
             extra_fields={"reviewer_id": interaction.user.id, "reviewed_at": discord.utils.utcnow()},
         )
 
         target_user = await User.get_by_discord_id(request.user_id)
 
         return SupplyActionResult(
-            request=request, embed=supplies_embed(request, target_user),
+            request=request,
+            embed=supplies_embed(request, target_user),
             message=f"❌ Заявка #{request_id} отклонена.",
         )

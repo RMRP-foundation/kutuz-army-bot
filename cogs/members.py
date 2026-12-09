@@ -224,7 +224,7 @@ class Members(commands.Cog):
             return
 
         if division and division.value == "none":
-            members = await User.find({"division": None, "rank": {"$ne": None}}).to_list()
+            members = await User.find(User.division.is_(None), User.rank.is_not(None)).to_list()
             members.sort(key=lambda u: u.rank or 0, reverse=True)
             members_indexed = list(enumerate(members, start=1))
 

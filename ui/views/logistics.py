@@ -41,7 +41,7 @@ class LogisticsApplyView(discord.ui.LayoutView):
 
             last_request = (
                 await LogisticsRequest.find(LogisticsRequest.user_id == interaction.user.id)
-                .sort("-_id")
+                .sort("-id")
                 .first_or_none()
             )
             default_faction = last_request.faction if last_request else ""
@@ -53,7 +53,6 @@ class LogisticsApplyView(discord.ui.LayoutView):
             )
 
         return callback
-
 
 class LogisticsManagementButton(
     discord.ui.DynamicItem[discord.ui.Button],

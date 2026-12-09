@@ -1,49 +1,14 @@
 import logging
 
-from beanie import init_beanie
-from pymongo import AsyncMongoClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from core import config
-from database.counters import Counter
-from database.models import (
-    BottomMessage,
-    DismissalRequest,
-    Division,
-    ReinstatementRequest,
-    RoleRequest,
-    SupplyRequest,
-    TransferRequest,
-    User,
-    TimeoffRequest,
-    SSOPatrolRequest,
-    MaterialsReport,
-    LogisticsRequest,
-    LeaveRequest,
-    PromotionRequest,
-    CallsignRequest,
-    Setting,
-)
+from core.config import DATABASE_URL
+
+engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
+Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 _IS_INITIALIZED = False
-MODELS = [
-    User,
-    Division,
-    ReinstatementRequest,
-    BottomMessage,
-    RoleRequest,
-    SupplyRequest,
-    DismissalRequest,
-    TransferRequest,
-    Counter,
-    TimeoffRequest,
-    SSOPatrolRequest,
-    MaterialsReport,
-    LogisticsRequest,
-    LeaveRequest,
-    PromotionRequest,
-    CallsignRequest,
-    Setting,
-]
 
 
 async def establish_db_connection():
@@ -51,11 +16,16 @@ async def establish_db_connection():
     if _IS_INITIALIZED:
         return
 
-    client = AsyncMongoClient(config.MONGO_URI, tz_aware=True)
+    from database.base import Base
+    import database.models  # noqa: F401
+    from database.migration import migrate_from_mongo_if_needed
 
-    await init_beanie(
-        database=client.get_database(config.MONGO_DB_NAME), document_models=MODELS
-    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        # Гарантируем, что колонка static может содержать NULL
+        await conn.execute(text("ALTER TABLE dismissal_requests ALTER COLUMN static DROP NOT NULL;"))
+
+    await migrate_from_mongo_if_needed()
 
     _IS_INITIALIZED = True
-    logging.info("Database connection established")
+    logging.info("PostgreSQL database connection established")
